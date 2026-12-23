@@ -12,32 +12,73 @@
     #testBtn, #copyBtn { background: #333; }
     #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; color: #aaa; }
     small { color: #aaa; }
+    label { display: block; margin-top: 12px; }
+    #warning { color: #ff8a80; white-space: pre-line; }
+    input.bad, select.bad { outline: 3px solid #ff5252; }
+    #tips { color: #ddd; line-height: 1.4; white-space: pre-line; }
   </style>
 </head>
 <body>
   <h2>Canon R50 Intervalometer</h2>
   <button id="connectBtn">1. Pair / Connect Camera</button>
-  <button id="testBtn" disabled>Take one test photo</button>
+  <button id="testBtn" disabled>Take one photo</button>
 
-  <label>Interval (seconds):</label>
-  <input type="number" id="interval" value="5" min="1" step="0.5">
-
-  <label>Total Shots:</label>
-  <input type="number" id="shots" value="100" min="1">
-
-  <label>Shutter speed (seconds):</label>
-  <input type="number" id="exposure" value="1" min="0" step="any">
-  <small>For fast speeds like 1/100, use 0.</small><br>
-
-  <label>Countdown you see on the camera:</label>
-  <select id="countdown">
-    <option value="0">None, it fires straight away</option>
-    <option value="2">2 seconds</option>
-    <option value="10" selected>10 seconds</option>
+  <label>What are you shooting?</label>
+  <select id="mode">
+    <option value="custom" selected>Timelapse (my own settings)</option>
+    <option value="clouds">Clouds</option>
+    <option value="sunset">Sunset / day to night</option>
+    <option value="stars">Star trails (one photo)</option>
+    <option value="lights">Car light trails (one photo)</option>
+    <option value="empty">Remove people from a place (one photo)</option>
+    <option value="single">Remote shutter (single photo)</option>
   </select>
-  <small>Not sure? Take one test photo and watch the camera.</small>
+  <p id="tips"></p>
+
+  <div id="settings">
+    <label>Countdown you see on the camera:</label>
+    <select id="countdown">
+      <option value="0">None, it fires straight away</option>
+      <option value="2">2 seconds</option>
+      <option value="10" selected>10 seconds</option>
+    </select>
+    <small>Not sure? Take one photo with the button above and watch the camera.</small>
+
+    <div id="exposureBox" hidden>
+      <label>Exposure time set on the camera (seconds):</label>
+      <input type="number" id="exposure" value="30" min="1" max="30" step="any">
+    </div>
+
+    <div id="minutesBox" hidden>
+      <label>Total shooting time (minutes):</label>
+      <input type="number" id="minutes" value="60" min="1" step="any">
+    </div>
+
+    <label>Interval (seconds):</label>
+    <input type="number" id="interval" value="5" min="1" step="0.5">
+    <small id="intervalHint">For exposures of 1 second or longer, leave at least 1 extra second after the countdown and exposure.</small>
+
+    <div id="videoBox">
+      <label>Video frame rate:</label>
+      <select id="fps">
+        <option value="24">24 fps (film look)</option>
+        <option value="25" selected>25 fps</option>
+        <option value="30">30 fps</option>
+        <option value="50">50 fps</option>
+        <option value="60">60 fps (very smooth)</option>
+      </select>
+      <label>Video length (seconds):</label>
+      <input type="number" id="videoLength" value="4" min="0.1" step="any">
+    </div>
+
+    <label>Total Shots:</label>
+    <input type="number" id="shots" value="100" min="1">
+    <small id="plan"></small>
+    <p id="warning"></p>
+  </div>
 
   <button id="startBtn" disabled>2. Start Time-Lapse</button>
+  <small>Keep this page open and the screen on while shooting. Do not lock the phone or switch apps.</small>
   <p id="status">Status: Disconnected</p>
   <button id="copyBtn">Copy log</button>
   <div id="log"></div>
@@ -117,8 +158,9 @@
     function updateButtons() {
       const ready = !!shutterChar;
       $('connectBtn').disabled = !!run || testing;
+      $('mode').disabled = !!run;
       $('testBtn').disabled = !ready || !!run || testing;
-      $('startBtn').disabled = run ? false : !ready || testing;
+      $('startBtn').disabled = run ? false : !ready || testing || findProblems().length > 0;
       $('startBtn').textContent = run ? 'Stop Time-Lapse' : '2. Start Time-Lapse';
     }
 
@@ -173,6 +215,149 @@
       testing = false;
       updateButtons();
     };
+
+    // ---------- Scenarios ----------
+    // exposure: long-exposure mode, the interval is worked out from it.
+    // minutes: the total time sets the shots. Otherwise the video length or shots do.
+
+    const MODES = {
+      custom: { interval: 5, shots: 100, video: true,
+        tips: 'Use manual focus. Lock exposure and white balance to avoid flicker.' },
+      clouds: { interval: 4, shots: 250, video: true,
+        tips: 'Fast clouds: 2-4s. Slow clouds: 5-10s. Use manual focus and locked exposure.' },
+      sunset: { interval: 10, minutes: 120, video: true,
+        tips: 'Start about an hour before sunset. Use M mode with Auto ISO so the camera follows the light, and fixed white balance.' },
+      stars: { exposure: 30, minutes: 60,
+        tips: ['• Turn OFF long exposure noise reduction. Otherwise the camera can stay busy for as long again after each photo, leaving gaps in the trails.',
+          '• Use M mode, 30 seconds, the lowest f-number and ISO 800-1600.',
+          '• Focus manually on a bright star, zoomed in on the screen. Then do not touch the focus.',
+          '• Use the drive mode with the shortest countdown. Long pauses make dotted lines.',
+          '• Use a solid tripod and turn image stabilization off.',
+          '• Pick a dark place with little moon. Point at the North Star for circles.',
+          '• Start with a full battery and an empty card. Set auto power-off to the longest option.',
+          '• Take one test photo first and check that the stars are sharp.',
+          '• Afterwards, combine the photos with Lighten mode in StarStaX (free) or Photoshop.'].join('\n') },
+      lights: { exposure: 8, shots: 20,
+        tips: 'M mode, ISO 100, about f/8 to f/11, manual focus, on a tripod at dusk or night. Turn OFF long exposure noise reduction. '
+          + 'Afterwards, combine the photos with Lighten mode in StarStaX or Photoshop.' },
+      empty: { interval: 10, shots: 25,
+        tips: 'Use a tripod, manual focus and locked exposure. Afterwards, load the photos as layers in Photoshop '
+          + 'and use Median stacking. People who stay still for a long time may remain.' },
+      single: { shots: 1,
+        tips: 'Use the "Take one photo" button above for group photos or shots without shaking the camera.' },
+    };
+    const mode = () => MODES[$('mode').value];
+
+    // Time the camera is busy with one photo. Long exposures can last a little longer
+    // than their label (30s is often really 32s), so allow 7% extra.
+    function cycleSeconds() {
+      const exposure = mode().exposure ? Number($('exposure').value) * 1.07 : 0;
+      return Number($('countdown').value) + exposure + SAFETY_MS / 1000;
+    }
+
+    // Checks every visible field. Returns [field, message] for each problem.
+    function findProblems() {
+      const m = mode(), found = [];
+      if (m === MODES.single) return found;
+      const num = id => $(id).value === '' ? NaN : Number($(id).value);
+      const interval = num('interval'), shots = num('shots'), minutes = num('minutes'), exposure = num('exposure');
+
+      const exposureOk = !m.exposure || (exposure > 0 && exposure <= 30);
+      if (!exposureOk) found.push(['exposure', 'Exposure time must be between 0 and 30 seconds.']);
+      if (!(interval > 0)) found.push(['interval', 'Enter an interval in seconds.']);
+      else if (exposureOk && interval < cycleSeconds()) {
+        found.push(['interval', `Interval too short: use at least ${Math.ceil(cycleSeconds())}s, or the camera will skip photos `
+          + `(countdown${m.exposure ? ' + exposure' : ''} + time to save).`]);
+      }
+      if (m.minutes && !(minutes > 0)) found.push(['minutes', 'Enter the total shooting time in minutes.']);
+      else if (m.minutes && interval > 0 && minutes * 60 < interval) {
+        found.push(['minutes', `Total time is shorter than one interval (${interval}s).`]);
+      }
+      if (!(num('videoLength') > 0)) found.push(['videoLength', 'Enter a video length above 0.']);
+      if (!Number.isInteger(shots) || shots < 1) found.push(['shots', 'Total shots must be a whole number, 1 or more.']);
+      return found;
+    }
+
+    function validate() {
+      const found = findProblems();
+      for (const id of ['exposure', 'interval', 'minutes', 'videoLength', 'shots']) {
+        $(id).className = found.some(([field]) => field === id) ? 'bad' : '';
+      }
+      $('warning').textContent = found.map(([, text]) => text).join('\n');
+      updateButtons();
+      return found;
+    }
+
+    function duration(sec) {
+      const s = Math.round(sec);
+      const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+      return (h ? h + 'h ' : '') + (h || m ? m + 'min ' : '') + s % 60 + 's';
+    }
+
+    function showPlan() {
+      const shots = Number($('shots').value);
+      const interval = Number($('interval').value);
+      const fps = Number($('fps').value);
+      validate();
+      let text = '';
+      if (Number.isInteger(shots) && shots >= 1 && interval > 0) {
+        const time = `Shooting takes ${duration((shots - 1) * interval)}.`;
+        if (mode().video) {
+          text = `${shots} photos = ${+(shots / fps).toFixed(1)}s of video at ${fps} fps. ${time} `
+            + `Real life plays ${+(interval * fps).toFixed(1)}x faster.`;
+        } else {
+          text = `${shots} photos to combine into one, or ${+(shots / fps).toFixed(1)}s of video at ${fps} fps. ${time}`;
+          if (mode() === MODES.stars) text += ` Trails will be about ${Math.round(shots * interval / 240)}° long.`;
+        }
+      }
+      $('plan').textContent = text;
+    }
+
+    const lengthFromShots = () => {
+      const shots = Number($('shots').value);
+      if (shots >= 1) $('videoLength').value = +(shots / Number($('fps').value)).toFixed(2);
+    };
+    const shotsFromLength = () => {
+      const seconds = Number($('videoLength').value);
+      if (seconds > 0) $('shots').value = Math.max(1, Math.round(seconds * Number($('fps').value)));
+    };
+    const shotsFromMinutes = () => {
+      const minutes = Number($('minutes').value), interval = Number($('interval').value);
+      if (mode().minutes && minutes > 0 && interval > 0) {
+        $('shots').value = Math.floor(minutes * 60 / interval) + 1;
+        lengthFromShots();
+      }
+    };
+    const minutesFromShots = () => {
+      const shots = Number($('shots').value);
+      if (mode().minutes && shots > 1) $('minutes').value = +((shots - 1) * Number($('interval').value) / 60).toFixed(1);
+    };
+    const intervalFromExposure = () => {
+      if (mode().exposure) $('interval').value = Math.ceil(cycleSeconds());
+    };
+
+    $('mode').onchange = () => {
+      const m = mode();
+      $('tips').textContent = m.tips;
+      $('settings').hidden = $('startBtn').hidden = m === MODES.single;
+      $('exposureBox').hidden = !m.exposure;
+      $('intervalHint').hidden = !!m.exposure;
+      $('minutesBox').hidden = !m.minutes;
+      $('videoBox').hidden = m === MODES.single;
+      if (m.exposure) { $('exposure').value = m.exposure; intervalFromExposure(); }
+      if (m.interval) $('interval').value = m.interval;
+      if (m.shots) $('shots').value = m.shots;
+      if (m.minutes) $('minutes').value = m.minutes;
+      shotsFromMinutes();
+      lengthFromShots();
+      showPlan();
+    };
+    $('exposure').oninput = $('countdown').onchange = () => { intervalFromExposure(); shotsFromMinutes(); showPlan(); };
+    $('interval').oninput = $('minutes').oninput = () => { shotsFromMinutes(); showPlan(); };
+    $('videoLength').oninput = () => { shotsFromLength(); minutesFromShots(); showPlan(); };
+    $('fps').onchange = () => { mode().minutes || !mode().video ? lengthFromShots() : shotsFromLength(); showPlan(); };
+    $('shots').oninput = () => { lengthFromShots(); minutesFromShots(); showPlan(); };
+    $('mode').onchange();
 
     // ---------- Timelapse ----------
 
@@ -231,19 +416,14 @@
         return;
       }
 
+      const problems = validate();
+      if (problems.length) {
+        setStatus(problems[0][1]);
+        return;
+      }
       const intervalMs = Number($('interval').value) * 1000;
       const total = Number($('shots').value);
-      const exposure = Number($('exposure').value);
-      const cycleMs = (Number($('countdown').value) + exposure) * 1000 + SAFETY_MS;
-      if (!Number.isInteger(total) || total < 1 || !(intervalMs > 0) || !(exposure >= 0)) {
-        setStatus('Please check the numbers above.');
-        return;
-      }
-      if (intervalMs < cycleMs) {
-        setStatus(`Interval too short: the camera needs ${cycleMs / 1000}s per photo `
-          + '(countdown + shutter speed + 1s to save). It would skip photos.');
-        return;
-      }
+      const cycleMs = Math.round(cycleSeconds() * 1000);
 
       const r = run = { total, intervalMs, cycleMs, sent: 0, problems: [], stopped: false };
       updateButtons();
@@ -251,8 +431,16 @@
 
       let lock = null;
       const keepAwake = async () => {
-        try { lock = await navigator.wakeLock.request('screen'); }
-        catch { log('cannot keep the screen on: set Auto-Lock to Never'); }
+        // Bluefy (iPhone) has its own switch; other browsers use the standard wake lock.
+        try {
+          if (navigator.bluetooth.setScreenDimEnabled) {
+            navigator.bluetooth.setScreenDimEnabled(false);
+            log('asked Bluefy to keep the screen on');
+          } else {
+            lock = await navigator.wakeLock.request('screen');
+            log('keeping the screen on');
+          }
+        } catch { log('cannot keep the screen on: set Auto-Lock to Never'); }
       };
       const onVisible = () => { if (run === r && document.visibilityState === 'visible') keepAwake(); };
       document.addEventListener('visibilitychange', onVisible);
@@ -263,6 +451,7 @@
 
       document.removeEventListener('visibilitychange', onVisible);
       if (lock) lock.release().catch(() => {});
+      try { navigator.bluetooth.setScreenDimEnabled?.(true); } catch {}
       run = null;
       setStatus(summary(r));
       log(summary(r));
