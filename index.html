@@ -1,96 +1,277 @@
 <!DOCTYPE html>
 <html>
 <head>
+  <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>R50 BLE Intervalometer</title>
   <style>
     body { font-family: -apple-system, sans-serif; padding: 20px; background: #111; color: #fff; }
-    button, input { font-size: 18px; padding: 12px; margin: 8px 0; width: 100%; box-sizing: border-box; }
+    button, input, select { font-size: 18px; padding: 12px; margin: 8px 0; width: 100%; box-sizing: border-box; }
     button { background: #e60012; color: white; border: none; border-radius: 8px; font-weight: bold; }
     button:disabled { background: #444; }
+    #testBtn, #copyBtn { background: #333; }
+    #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; color: #aaa; }
+    small { color: #aaa; }
   </style>
 </head>
 <body>
   <h2>Canon R50 Intervalometer</h2>
   <button id="connectBtn">1. Pair / Connect Camera</button>
-  
+  <button id="testBtn" disabled>Take one test photo</button>
+
   <label>Interval (seconds):</label>
-  <input type="number" id="interval" value="5" min="1">
-  
+  <input type="number" id="interval" value="5" min="1" step="0.5">
+
   <label>Total Shots:</label>
   <input type="number" id="shots" value="100" min="1">
-  
+
+  <label>Shutter speed (seconds):</label>
+  <input type="number" id="exposure" value="1" min="0" step="any">
+  <small>For fast speeds like 1/100, use 0.</small><br>
+
+  <label>Countdown you see on the camera:</label>
+  <select id="countdown">
+    <option value="0">None, it fires straight away</option>
+    <option value="2">2 seconds</option>
+    <option value="10" selected>10 seconds</option>
+  </select>
+  <small>Not sure? Take one test photo and watch the camera.</small>
+
   <button id="startBtn" disabled>2. Start Time-Lapse</button>
   <p id="status">Status: Disconnected</p>
+  <button id="copyBtn">Copy log</button>
+  <div id="log"></div>
 
   <script>
     const SERVICE_UUID = '00050000-0000-1000-0000-d8492fffa821';
     const PAIRING_CHAR = '00050002-0000-1000-0000-d8492fffa821';
     const SHUTTER_CHAR = '00050003-0000-1000-0000-d8492fffa821';
-    
-    let shutterChar;
-    let timer = null;
-    const statusEl = document.getElementById('status');
+    const PRESS = 0x8C;     // shutter button down, "immediate" mode (0x84 would be the 2-second mode)
+    const RELEASE = 0x0C;   // button up
+    const SAFETY_MS = 1000; // extra time for the camera to save the photo
+    const LATE_MS = 1000;   // later than this counts as a gap in the timelapse
+    const MAX_FAILS = 3;    // stop after this many failed shots in a row
 
-    document.getElementById('connectBtn').onclick = async () => {
-      try {
-        statusEl.textContent = 'Scanning... Put R50 in Pairing mode.';
-        const device = await navigator.bluetooth.requestDevice({
-          filters: [{ services: [SERVICE_UUID] }]
-        });
-        const server = await device.gatt.connect();
-        const service = await server.getPrimaryService(SERVICE_UUID);
-        
-        // Complete BR-E1 handshake (required on first pair)
-        const pairChar = await service.getCharacteristic(PAIRING_CHAR);
-        const nameBytes = new TextEncoder().encode('\x03iPhone');
-        await pairChar.writeValue(nameBytes);
+    const $ = id => document.getElementById(id);
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    const setStatus = text => { $('status').textContent = text; };
 
-        shutterChar = await service.getCharacteristic(SHUTTER_CHAR);
-        statusEl.textContent = 'Connected to ' + device.name;
-        document.getElementById('startBtn').disabled = false;
-      } catch (err) {
-        statusEl.textContent = 'Error: ' + err.message;
-      }
-    };
+    let device = null;
+    let shutterChar = null;
+    let run = null;          // the timelapse in progress
+    let testing = false;
+    const logLines = [];
 
-    async function triggerShutter() {
-      // 0x8C = Immediate release + Shutter press; 0x0C = Button release
-      await shutterChar.writeValue(new Uint8Array([0x8C]));
-      await new Promise(r => setTimeout(r, 150));
-      await shutterChar.writeValue(new Uint8Array([0x0C]));
+    function log(text) {
+      logLines.push((performance.now() / 1000).toFixed(2) + 's  ' + text);
+      $('log').textContent = logLines.slice(-40).join('\n');
     }
 
-    document.getElementById('startBtn').onclick = () => {
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-        document.getElementById('startBtn').textContent = '2. Start Time-Lapse';
-        statusEl.textContent = 'Stopped.';
+    function withTimeout(promise, ms, what) {
+      let id;
+      const limit = new Promise((_, reject) => {
+        id = setTimeout(() => reject(new Error(what + ' timed out')), ms);
+      });
+      return Promise.race([promise, limit]).finally(() => clearTimeout(id));
+    }
+
+    function write(char, bytes) {
+      const data = new Uint8Array(bytes);
+      const sent = char.writeValueWithResponse ? char.writeValueWithResponse(data) : char.writeValue(data);
+      return withTimeout(sent, 4000, 'Bluetooth command');
+    }
+
+    // ---------- Connection ----------
+
+    async function openCamera() {
+      shutterChar = null;
+      const server = await withTimeout(device.gatt.connect(), 10000, 'Connecting');
+      const service = await server.getPrimaryService(SERVICE_UUID);
+      // BR-E1 handshake: 0x03 followed by the name shown on the camera
+      const pairChar = await service.getCharacteristic(PAIRING_CHAR);
+      await write(pairChar, [3, ...new TextEncoder().encode('iPhone')]);
+      const char = await service.getCharacteristic(SHUTTER_CHAR);
+      await listenForReplies(service);
+      shutterChar = char;
+    }
+
+    // The camera has reply channels, but Canon does not publish what the bytes mean.
+    // They are only written to the log. They are NOT treated as proof of a photo.
+    async function listenForReplies(service) {
+      try {
+        for (const c of await service.getCharacteristics()) {
+          if (!c.properties.notify && !c.properties.indicate) continue;
+          const name = c.uuid.slice(4, 8);
+          try {
+            c.oncharacteristicvaluechanged = e => {
+              const v = e.target.value;
+              const bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+              log('camera reply ' + name + ': ' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(' '));
+            };
+            await withTimeout(c.startNotifications(), 3000, 'Listening');
+          } catch (err) { log('cannot listen on ' + name + ': ' + err.message); }
+        }
+      } catch (err) { log('no reply channels: ' + err.message); }
+    }
+
+    function updateButtons() {
+      const ready = !!shutterChar;
+      $('connectBtn').disabled = !!run || testing;
+      $('testBtn').disabled = !ready || !!run || testing;
+      $('startBtn').disabled = run ? false : !ready || testing;
+      $('startBtn').textContent = run ? 'Stop Time-Lapse' : '2. Start Time-Lapse';
+    }
+
+    $('connectBtn').onclick = async () => {
+      try {
+        setStatus('Scanning... Put R50 in Pairing mode.');
+        device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_UUID] }] });
+        device.addEventListener('gattserverdisconnected', () => {
+          shutterChar = null;
+          log('camera disconnected');
+          if (!run) setStatus('Camera disconnected. Tap Connect again.');
+          updateButtons();
+        });
+        await openCamera();
+        log('connected');
+        setStatus('Connected to ' + device.name);
+      } catch (err) {
+        setStatus('Error: ' + err.message);
+      }
+      updateButtons();
+    };
+
+    // ---------- One shot ----------
+
+    // Resolves when the camera accepted the command; throws if it did not.
+    async function pressShutter() {
+      if (!shutterChar || !device.gatt.connected) {
+        log('reconnecting');
+        await openCamera();
+      }
+      const char = shutterChar;
+      try {
+        await write(char, [PRESS]);
+        await sleep(200);
+      } finally {
+        // Always let go of the button, or the camera ignores the next press.
+        try { await write(char, [RELEASE]); }
+        catch { await write(char, [RELEASE]).catch(err => log('button release failed: ' + err.message)); }
+      }
+    }
+
+    $('testBtn').onclick = async () => {
+      testing = true;
+      updateButtons();
+      try {
+        await pressShutter();
+        log('test command sent');
+        setStatus('Command sent. Did the camera fire straight away, count down, or do nothing?');
+      } catch (err) {
+        setStatus('Test failed: ' + err.message);
+      }
+      testing = false;
+      updateButtons();
+    };
+
+    // ---------- Timelapse ----------
+
+    // Every shot has a fixed place on the clock (start + slot x interval), so delays never add up.
+    async function runTimelapse(r) {
+      const start = performance.now();
+      let slot = 0;
+      let failsInARow = 0;
+      while (r.sent < r.total && !r.stopped) {
+        const wait = start + slot * r.intervalMs - performance.now();
+        if (wait > 0) await new Promise(resolve => {
+          r.wake = resolve;
+          r.timer = setTimeout(resolve, wait);
+        });
+        if (r.stopped) break;
+
+        const late = performance.now() - (start + slot * r.intervalMs);
+        if (late > LATE_MS) {
+          r.problems.push(`photo ${r.sent + 1} was ${(late / 1000).toFixed(1)}s late (phone asleep or page in background?)`);
+          log(r.problems.at(-1));
+        }
+
+        setStatus(`Shooting ${r.sent + 1} / ${r.total}...`);
+        try {
+          await pressShutter();
+          r.sent++;
+          failsInARow = 0;
+          log(`shot ${r.sent} command accepted`);
+          setStatus(`Sent ${r.sent} / ${r.total}`);
+        } catch (err) {
+          failsInARow++;
+          r.problems.push(`photo ${r.sent + 1} failed: ${err.message}`);
+          log(r.problems.at(-1));
+          setStatus(`Photo ${r.sent + 1} failed, trying again at the next interval...`);
+          if (failsInARow >= MAX_FAILS) { r.gaveUp = true; break; }
+        }
+
+        // Next place on the clock that leaves the camera enough time to finish.
+        const readyAt = performance.now() + r.cycleMs - 200;
+        slot = Math.max(slot + 1, Math.ceil((readyAt - SAFETY_MS / 2 - start) / r.intervalMs));
+      }
+    }
+
+    function summary(r) {
+      let text = `${r.gaveUp ? 'Stopped, camera not answering' : r.stopped ? 'Stopped' : 'Finished'}: `
+        + `the camera accepted ${r.sent} of ${r.total} commands.`;
+      if (r.problems.length) text += ` Problems: ${r.problems.join('; ')}.`;
+      return text + ' Check the photo count on the camera: Bluetooth cannot confirm it.';
+    }
+
+    $('startBtn').onclick = async () => {
+      if (run) {
+        run.stopped = true;
+        clearTimeout(run.timer);
+        if (run.wake) run.wake();
         return;
       }
 
-      const intervalMs = document.getElementById('interval').value * 1000;
-      const maxShots = parseInt(document.getElementById('shots').value, 10);
-      let count = 0;
+      const intervalMs = Number($('interval').value) * 1000;
+      const total = Number($('shots').value);
+      const exposure = Number($('exposure').value);
+      const cycleMs = (Number($('countdown').value) + exposure) * 1000 + SAFETY_MS;
+      if (!Number.isInteger(total) || total < 1 || !(intervalMs > 0) || !(exposure >= 0)) {
+        setStatus('Please check the numbers above.');
+        return;
+      }
+      if (intervalMs < cycleMs) {
+        setStatus(`Interval too short: the camera needs ${cycleMs / 1000}s per photo `
+          + '(countdown + shutter speed + 1s to save). It would skip photos.');
+        return;
+      }
 
-      document.getElementById('startBtn').textContent = 'Stop Time-Lapse';
-      
-      const shoot = async () => {
-        if (count >= maxShots) {
-          clearInterval(timer);
-          timer = null;
-          document.getElementById('startBtn').textContent = '2. Start Time-Lapse';
-          statusEl.textContent = `Done! Took ${count} photos.`;
-          return;
-        }
-        count++;
-        statusEl.textContent = `Shooting ${count} / ${maxShots}...`;
-        await triggerShutter();
+      const r = run = { total, intervalMs, cycleMs, sent: 0, problems: [], stopped: false };
+      updateButtons();
+      log(`start: ${total} photos every ${intervalMs / 1000}s`);
+
+      let lock = null;
+      const keepAwake = async () => {
+        try { lock = await navigator.wakeLock.request('screen'); }
+        catch { log('cannot keep the screen on: set Auto-Lock to Never'); }
       };
+      const onVisible = () => { if (run === r && document.visibilityState === 'visible') keepAwake(); };
+      document.addEventListener('visibilitychange', onVisible);
+      keepAwake();
 
-      shoot(); // Fire first shot immediately
-      timer = setInterval(shoot, intervalMs);
+      try { await runTimelapse(r); }
+      catch (err) { r.gaveUp = true; r.problems.push(err.message); }
+
+      document.removeEventListener('visibilitychange', onVisible);
+      if (lock) lock.release().catch(() => {});
+      run = null;
+      setStatus(summary(r));
+      log(summary(r));
+      updateButtons();
+    };
+
+    $('copyBtn').onclick = async () => {
+      try { await navigator.clipboard.writeText(logLines.join('\n')); setStatus('Log copied.'); }
+      catch { setStatus('Could not copy. Select the log text below instead.'); }
     };
   </script>
 </body>
