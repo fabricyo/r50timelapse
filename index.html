@@ -1,30 +1,70 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>R50 BLE Intervalometer</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0e10">
+  <title>R50 Timelapse</title>
   <style>
-    body { font-family: -apple-system, sans-serif; padding: 20px; background: #111; color: #fff; }
-    button, input, select { font-size: 18px; padding: 12px; margin: 8px 0; width: 100%; box-sizing: border-box; }
-    button { background: #e60012; color: white; border: none; border-radius: 8px; font-weight: bold; }
-    button:disabled { background: #444; }
-    #testBtn, #copyBtn { background: #333; }
-    #log { white-space: pre-wrap; font: 12px ui-monospace, monospace; color: #aaa; }
-    small { color: #aaa; }
-    label { display: block; margin-top: 12px; }
-    #warning { color: #ff8a80; white-space: pre-line; }
-    input.bad, select.bad { outline: 3px solid #ff5252; }
-    #tips { color: #ddd; line-height: 1.4; white-space: pre-line; }
+    :root { color-scheme: dark; --card: #1b1b1f; --line: #2e2e34; --soft: #a5a5ad; --red: #e5383b; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { font: 17px/1.4 -apple-system, sans-serif; margin: 0 auto; max-width: 520px; background: #0e0e10; color: #f4f4f5;
+      padding: 16px 16px calc(110px + env(safe-area-inset-bottom)); }
+    h1 { font-size: 26px; margin: 8px 0 4px; }
+    #status { color: var(--soft); margin: 0 0 16px; }
+    .card { background: var(--card); border-radius: 16px; padding: 4px 16px; margin-bottom: 14px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; border-top: 1px solid var(--line); }
+    .card > .row:first-child, .group:first-child > .row:first-child { border-top: 0; }
+    .row label { flex: 1; }
+    .hint { color: var(--soft); font-size: 14px; margin: 0 0 12px; }
+    input, select { font: inherit; color: inherit; background: #2a2a30; border: 0; border-radius: 10px; padding: 8px 10px; height: 40px; }
+    input { width: 96px; text-align: right; }
+    .row select { width: 136px; }
+    #mode { width: 100%; margin: 12px 0; font-weight: 600; height: 48px; }
+    .bad { outline: 2px solid var(--red); }
+    button { font: inherit; font-weight: 600; color: #fff; background: #2f2f36; border: 0; border-radius: 12px; min-height: 48px; padding: 0 14px; width: 100%; }
+    button:disabled { opacity: .4; }
+    .pair { display: flex; gap: 10px; padding: 12px 0; }
+    details { padding: 12px 0; } summary { color: var(--soft); }
+    #tips { white-space: pre-line; font-size: 15px; margin: 10px 0 0; }
+    #plan { margin: 12px 0; font-size: 15px; }
+    #warning { color: #ff8a80; white-space: pre-line; margin: 0 0 12px; } #warning:empty { display: none; }
+    #adjust { text-align: center; padding: 28px 16px 16px; }
+    #left { font-size: 44px; font-weight: 700; margin: 0 0 18px; }
+    progress { appearance: none; -webkit-appearance: none; width: 100%; height: 10px; border: 0; border-radius: 5px; overflow: hidden; background: #2f2f36; }
+    progress::-webkit-progress-bar { background: #2f2f36; }
+    progress::-webkit-progress-value { background: var(--red); }
+    progress::-moz-progress-bar { background: var(--red); }
+    #log { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px ui-monospace, monospace; color: var(--soft); margin-top: 10px; }
+    footer { position: fixed; inset: auto 0 0; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #0e0e10; border-top: 1px solid var(--line); }
+    footer button { display: block; max-width: 488px; margin: 0 auto; min-height: 54px; background: var(--red); font-size: 19px; }
   </style>
 </head>
 <body>
-  <h2>Canon R50 Intervalometer</h2>
-  <button id="connectBtn">1. Pair / Connect Camera</button>
-  <button id="testBtn" disabled>Take one photo</button>
+  <h1>R50 Timelapse</h1>
+  <p id="status">Not connected</p>
 
-  <label>What are you shooting?</label>
-  <select id="mode">
+  <div id="adjust" class="card" hidden>
+    <p id="left"></p>
+    <progress id="bar" value="0" max="1"></progress>
+    <div class="pair">
+      <button id="lessBtn">−10 min</button>
+      <button id="moreBtn">+10 min</button>
+    </div>
+    <p class="hint">Keep this page open and the screen on. Do not lock the phone or switch apps.</p>
+  </div>
+
+  <div id="setup">
+    <div class="card">
+      <div class="pair">
+        <button id="connectBtn">Connect</button>
+        <button id="testBtn" disabled>Take a photo</button>
+      </div>
+    </div>
+
+    <div class="card">
+  <select id="mode" aria-label="What are you shooting?">
     <option value="custom" selected>Timelapse (my own settings)</option>
     <option value="moon">Moonrise / supermoon</option>
     <option value="clouds">Clouds</option>
@@ -34,55 +74,60 @@
     <option value="empty">Remove people from a place (one photo)</option>
     <option value="single">Remote shutter (single photo)</option>
   </select>
-  <p id="tips"></p>
+      <details>
+        <summary>Tips and camera settings</summary>
+        <p id="tips"></p>
+      </details>
+      <p class="hint"><b>Remember:</b> turn off the photo preview on the camera to save battery: Image review &gt; Review duration &gt; Off.</p>
+    </div>
 
-  <div id="settings">
-    <label>Countdown you see on the camera:</label>
-    <select id="countdown">
+    <div id="settings">
+      <div class="card">
+        <div class="row"><label for="countdown">Camera countdown</label>
+<select id="countdown">
       <option value="0">None, it fires straight away</option>
       <option value="2">2 seconds</option>
       <option value="10" selected>10 seconds</option>
-    </select>
-    <small>Not sure? Take one photo with the button above and watch the camera.</small>
-
-    <div id="exposureBox" hidden>
-      <label>Exposure time set on the camera (seconds):</label>
-      <input type="number" id="exposure" value="30" min="1" max="30" step="any">
-    </div>
-
-    <div id="minutesBox" hidden>
-      <label>Total shooting time (minutes):</label>
-      <input type="number" id="minutes" value="60" min="1" step="any">
-    </div>
-
-    <label>Interval (seconds):</label>
-    <input type="number" id="interval" value="5" min="1" step="0.5">
-    <small id="intervalHint">For exposures of 1 second or longer, leave at least 1 extra second after the countdown and exposure.</small>
-
-    <div id="videoBox">
-      <label>Video frame rate:</label>
-      <select id="fps">
+    </select></div>
+        <p class="hint">Not sure? Take a photo and watch the camera.</p>
+        <div id="exposureBox" hidden><div class="row"><label for="exposure">Exposure (seconds)</label>
+          <input type="number" id="exposure" value="30" min="1" max="30" step="any"></div></div>
+        <div id="minutesBox" hidden><div class="row"><label for="minutes">Total time (minutes)</label>
+          <input type="number" id="minutes" value="60" min="1" step="any"></div></div>
+        <div class="row"><label for="interval">Interval (seconds)</label>
+          <input type="number" id="interval" value="5" min="1" step="0.5"></div>
+        <p class="hint" id="intervalHint">Exposures of 1 second or more need a longer interval.</p>
+      </div>
+      <div class="card">
+        <div id="videoBox" class="group">
+          <div class="row"><label for="fps">Video frame rate</label>
+<select id="fps">
         <option value="24">24 fps (film look)</option>
         <option value="25" selected>25 fps</option>
         <option value="30">30 fps</option>
         <option value="50">50 fps</option>
         <option value="60">60 fps (very smooth)</option>
-      </select>
-      <label>Video length (seconds):</label>
-      <input type="number" id="videoLength" value="4" min="0.1" step="any">
+      </select></div>
+          <div class="row"><label for="videoLength">Video length (seconds)</label>
+            <input type="number" id="videoLength" value="4" min="0.1" step="any"></div>
+        </div>
+        <div class="row"><label for="shots">Total photos</label>
+          <input type="number" id="shots" value="100" min="1"></div>
+        <p id="plan"></p>
+        <p id="warning"></p>
+      </div>
     </div>
-
-    <label>Total Shots:</label>
-    <input type="number" id="shots" value="100" min="1">
-    <small id="plan"></small>
-    <p id="warning"></p>
   </div>
 
-  <button id="startBtn" disabled>2. Start Time-Lapse</button>
-  <small>Keep this page open and the screen on while shooting. Do not lock the phone or switch apps.</small>
-  <p id="status">Status: Disconnected</p>
-  <button id="copyBtn">Copy log</button>
-  <div id="log"></div>
+  <div class="card">
+    <details>
+      <summary>Log</summary>
+      <div id="log"></div>
+      <div class="pair"><button id="copyBtn">Copy log</button></div>
+    </details>
+  </div>
+
+  <footer><button id="startBtn" disabled>Start timelapse</button></footer>
 
   <script>
     const SERVICE_UUID = '00050000-0000-1000-0000-d8492fffa821';
@@ -162,7 +207,7 @@
       $('mode').disabled = !!run;
       $('testBtn').disabled = !ready || !!run || testing;
       $('startBtn').disabled = run ? false : !ready || testing || findProblems().length > 0;
-      $('startBtn').textContent = run ? 'Stop Time-Lapse' : '2. Start Time-Lapse';
+      $('startBtn').textContent = run ? 'Stop' : 'Start timelapse';
     }
 
     $('connectBtn').onclick = async () => {
@@ -253,7 +298,7 @@
         tips: 'Use a tripod, manual focus and locked exposure. Afterwards, load the photos as layers in Photoshop '
           + 'and use Median stacking. People who stay still for a long time may remain.' },
       single: { shots: 1,
-        tips: 'Use the "Take one photo" button above for group photos or shots without shaking the camera.' },
+        tips: 'Use the "Take a photo" button for group photos or shots without shaking the camera.' },
     };
     const mode = () => MODES[$('mode').value];
 
@@ -398,13 +443,14 @@
           log(r.problems.at(-1));
         }
 
-        setStatus(`Shooting ${r.sent + 1} / ${r.total}...`);
+        setStatus(`Taking photo ${r.sent + 1} of ${r.total}...`);
         try {
           await pressShutter();
           r.sent++;
           failsInARow = 0;
           log(`shot ${r.sent} command accepted`);
-          setStatus(`Sent ${r.sent} / ${r.total}`);
+          setStatus(`${r.sent} of ${r.total} photos sent`);
+          showLeft();
         } catch (err) {
           failsInARow++;
           r.problems.push(`photo ${r.sent + 1} failed: ${err.message}`);
@@ -418,6 +464,30 @@
         slot = Math.max(slot + 1, Math.ceil((readyAt - SAFETY_MS / 2 - start) / r.intervalMs));
       }
     }
+
+    // ---------- Change the length while shooting ----------
+
+    const minutesLeft = r => Math.max(0, r.total - r.sent - 1) * r.intervalMs / 60000;
+
+    function showLeft() {
+      $('adjust').hidden = !run;
+      $('setup').hidden = !!run;
+      if (!run) return;
+      $('left').textContent = duration(Math.ceil(minutesLeft(run)) * 60).replace(/ 0s$/, '').replace('min', ' min') + ' left';
+      $('bar').max = run.total;
+      $('bar').value = run.sent;
+      $('lessBtn').disabled = minutesLeft(run) <= 10;
+    }
+
+    // Always leaves at least one photo to take, so only Stop can end the session.
+    function changeLength(minutes) {
+      if (!run) return;
+      run.total = Math.max(run.sent + 1, run.total + Math.round(minutes * 60000 / run.intervalMs));
+      log(`${minutes > 0 ? 'added' : 'removed'} ${Math.abs(minutes)} min: now ${run.total} photos`);
+      showLeft();
+    }
+    $('lessBtn').onclick = () => changeLength(-10);
+    $('moreBtn').onclick = () => changeLength(10);
 
     function summary(r) {
       let text = `${r.gaveUp ? 'Stopped, camera not answering' : r.stopped ? 'Stopped' : 'Finished'}: `
@@ -445,6 +515,7 @@
 
       const r = run = { total, intervalMs, cycleMs, sent: 0, problems: [], stopped: false };
       updateButtons();
+      showLeft();
       log(`start: ${total} photos every ${intervalMs / 1000}s`);
 
       let lock = null;
@@ -471,6 +542,7 @@
       if (lock) lock.release().catch(() => {});
       try { navigator.bluetooth.setScreenDimEnabled?.(true); } catch {}
       run = null;
+      showLeft();
       setStatus(summary(r));
       log(summary(r));
       updateButtons();
