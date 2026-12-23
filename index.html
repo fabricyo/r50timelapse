@@ -26,6 +26,7 @@
   <label>What are you shooting?</label>
   <select id="mode">
     <option value="custom" selected>Timelapse (my own settings)</option>
+    <option value="moon">Moonrise / supermoon</option>
     <option value="clouds">Clouds</option>
     <option value="sunset">Sunset / day to night</option>
     <option value="stars">Star trails (one photo)</option>
@@ -223,6 +224,14 @@
     const MODES = {
       custom: { interval: 5, shots: 100, video: true,
         tips: 'Use manual focus. Lock exposure and white balance to avoid flicker.' },
+      moon: { interval: 5, minutes: 60, video: true,
+        tips: ['• Be ready 15 minutes before moonrise. Look up the time and direction for your place.',
+          '• The moon looks biggest near the horizon, behind a building, tree or hill.',
+          '• Zoom in, but leave space: it moves up and to the right (up and left south of the equator), about its own width every 2 minutes.',
+          '• M mode, f/8, ISO 100. Start near 1/60 when it is low and orange, and 1/125 to 1/250 when it is high and white.',
+          '• The moon must not be pure white: if you see no detail on it, use a faster shutter speed.',
+          '• Focus manually on the moon, zoomed in on the screen. Fixed white balance: Daylight.',
+          '• Use a solid tripod and turn image stabilization off.'].join('\n') },
       clouds: { interval: 4, shots: 250, video: true,
         tips: 'Fast clouds: 2-4s. Slow clouds: 5-10s. Use manual focus and locked exposure.' },
       sunset: { interval: 10, minutes: 120, video: true,
@@ -332,8 +341,12 @@
       const shots = Number($('shots').value);
       if (mode().minutes && shots > 1) $('minutes').value = +((shots - 1) * Number($('interval').value) / 60).toFixed(1);
     };
-    const intervalFromExposure = () => {
-      if (mode().exposure) $('interval').value = Math.ceil(cycleSeconds());
+    // Never shorter than the camera needs. Goes back to the wanted interval when the countdown gets shorter.
+    let wantedInterval = 5;
+    const fitInterval = () => {
+      const needed = Math.ceil(cycleSeconds());
+      if (!mode().exposure) $('interval').value = Math.max(wantedInterval, needed);
+      else if (Number($('exposure').value) > 0) $('interval').value = needed;
     };
 
     $('mode').onchange = () => {
@@ -344,16 +357,21 @@
       $('intervalHint').hidden = !!m.exposure;
       $('minutesBox').hidden = !m.minutes;
       $('videoBox').hidden = m === MODES.single;
-      if (m.exposure) { $('exposure').value = m.exposure; intervalFromExposure(); }
-      if (m.interval) $('interval').value = m.interval;
+      if (m.exposure) $('exposure').value = m.exposure;
+      if (m.interval) wantedInterval = m.interval;
+      fitInterval();
       if (m.shots) $('shots').value = m.shots;
       if (m.minutes) $('minutes').value = m.minutes;
       shotsFromMinutes();
       lengthFromShots();
       showPlan();
     };
-    $('exposure').oninput = $('countdown').onchange = () => { intervalFromExposure(); shotsFromMinutes(); showPlan(); };
-    $('interval').oninput = $('minutes').oninput = () => { shotsFromMinutes(); showPlan(); };
+    $('exposure').oninput = $('countdown').onchange = () => { fitInterval(); shotsFromMinutes(); showPlan(); };
+    $('minutes').oninput = () => { shotsFromMinutes(); showPlan(); };
+    $('interval').oninput = () => {
+      if (Number($('interval').value) > 0) wantedInterval = Number($('interval').value);
+      shotsFromMinutes(); showPlan();
+    };
     $('videoLength').oninput = () => { shotsFromLength(); minutesFromShots(); showPlan(); };
     $('fps').onchange = () => { mode().minutes || !mode().video ? lengthFromShots() : shotsFromLength(); showPlan(); };
     $('shots').oninput = () => { lengthFromShots(); minutesFromShots(); showPlan(); };
